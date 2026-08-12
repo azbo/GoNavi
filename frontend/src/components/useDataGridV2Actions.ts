@@ -92,6 +92,7 @@ export const useDataGridV2Actions = (ctx: DataGridV2ActionsContext) => {
     quickWhereCondition,
     quoteIdentPart,
     resetCellSelection,
+    navigateCellSelection,
     resolveContextMenuFieldName,
     resolveDataSourceType,
     resultExportAllSql,
@@ -345,11 +346,26 @@ const handleV2ColumnHeaderContextMenuAction = useCallback((action: V2ColumnHeade
               return;
           }
 
+          // 编辑模式/单元格选区下的方向键导航：阻止表格默认滚动并移动单元格光标。
+          // 内联编辑态（焦点在输入框）已被上面的 nativeShortcutGuard 放行，不会进入此处。
+          if (event.key === 'ArrowUp' || event.key === 'ArrowDown'
+              || event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+              const activeSelection = currentSelectionRef.current.size > 0 ? currentSelectionRef.current : selectedCells;
+              if (!cellEditMode && activeSelection.size === 0) return;
+              event.preventDefault();
+              const direction = event.key === 'ArrowUp' ? 'up'
+                  : event.key === 'ArrowDown' ? 'down'
+                  : event.key === 'ArrowLeft' ? 'left'
+                  : 'right';
+              navigateCellSelection(direction);
+              return;
+          }
+
       };
 
       window.addEventListener('keydown', onKeyDown);
       return () => window.removeEventListener('keydown', onKeyDown);
-  }, [cellEditMode, selectedCells, resetCellSelection, closeCellEditMode, isActive, isTableSurfaceActive]);
+  }, [cellEditMode, selectedCells, resetCellSelection, closeCellEditMode, navigateCellSelection, isActive, isTableSurfaceActive]);
 
   useEffect(() => {
       if (!isActive || !isTableSurfaceActive || selectedCells.size === 0) return;

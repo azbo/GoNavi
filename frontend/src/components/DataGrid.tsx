@@ -3511,13 +3511,14 @@ const DataGrid: React.FC<DataGridProps> = ({
       tableViewportWidth,
   ]);
 
-  const handleAddRow = () => {
+  const handleAddRow = useCallback(() => {
       const newKey = `new-${Date.now()}`;
       const newRow: any = { [GONAVI_ROW_KEY]: newKey };
       visibleColumnNames.forEach(col => newRow[col] = '');
       pendingScrollToBottomRef.current = true;
       setAddedRows(prev => [...prev, newRow]);
-  };
+      return newRow;
+  }, [visibleColumnNames]);
 
   const copyRowsForPaste = useCallback((keys: React.Key[]) => {
       if (keys.length === 0) {
@@ -3858,6 +3859,143 @@ const DataGrid: React.FC<DataGridProps> = ({
       copyToClipboard(buildTabularClipboardPayloadFromTsv(text));
   }, [columnMetaMap, columnMetaMapByLowerName, copyToClipboard, currentConnConfig, displayOutputColumnNames, mergedDisplayData, translateDataGrid]);
 
+  // 编辑模式/单元格选区下的方向键导航：将光标收缩为单个单元格并按方向移动，
+  // 跳过不可选（只读）列，到达边界时不动。行为与拖拽选区、快速查找聚焦保持一致。
+  const navigateCellSelection = useCallback((direction: 'up' | 'down' | 'left' | 'right') => {
+      const rows = displayDataRef.current;
+      const columns = displayColumnNames;
+      if (rows.length === 0 || columns.length === 0) return;
+
+      // 确定当前锚点：优先用 selectionStartRef，否则退回到当前选区中的第一个单元格。
+      const anchor = selectionStartRef.current;
+      let currentRowKey: string | null = anchor?.rowKey ?? null;
+      let currentColName: string | null = anchor?.colName ?? null;
+      if (!currentRowKey || !currentColName) {
+          const activeSelection = currentSelectionRef.current.size > 0 ? currentSelectionRef.current : selectedCells;
+          if (activeSelection.size === 0) return;
+          const parsed = splitCellKey(Array.from(activeSelection)[0]);
+          if (!parsed) return;
+          currentRowKey = parsed.rowKey;
+          currentColName = parsed.colName;
+      }
+
+      // 用 rowKey/colName 重新解析索引，避免数据重排后索引失效。
+      const rowIndex = rows.findIndex((row) => rowKeyStr(row?.[GONAVI_ROW_KEY]) === currentRowKey);
+      const colIndex = columnIndexMap.get(currentColName) ?? -1;
+      if (rowIndex === -1 || colIndex === -1) return;
+
+      const rowCount = rows.length;
+      const colCount = columns.length;
+      // 与 canSelectGridCellForClipboard 的可显示列简化逻辑保持一致：
+      // 只读结果集所有列均可选；可编辑结果集仅可选可写列。
+      const isSelectableCell = (rIdx: number, cIdx: number): boolean => {
+          const colName = columns[cIdx];
+          if (!colName) return false;
+          return !canModifyData || isWritableResultColumn(colName, effectiveEditLocator);
+      };
+
+      let nextRowIndex = rowIndex;
+      let nextColIndex = colIndex;
+      if (direction === 'up' || direction === 'down') {
+          const step = direction === 'up' ? -1 : 1;
+          let r = rowIndex + step;
+          while (r >= 0 && r < rowCount && !isSelectableCell(r, colIndex)) r += step;
+          if (r < 0) return;                       // 顶部边界：无操作
+          if (r >= rowCount) {                      // 底部边界
+              // 仅可编辑表：在最后一行向下时直接新增一行，光标落入新行同列。
+              if (direction !== 'down' || !canModifyData) return;
+              const newRow = handleAddRow();
+              const newRowKey = rowKeyStr(newRow?.[GONAVI_ROW_KEY]);
+              const stayColName = columns[colIndex];
+              if (!newRowKey || !stayColName) return;
+              const addSelection = new Set([makeCellKey(newRowKey, stayColName)]);
+              selectionStartRef.current = {
+                  rowKey: newRowKey,
+                  colName: stayColName,
+                  rowIndex: rowCount, // 新行追加在末尾
+                  colIndex,
+              };
+              currentSelectionRef.current = addSelection;
+              setSelectedCells(addSelection);
+              markCellSelectionDeleteEligible(canModifyData);
+              if (dataPanelOpenRef.current) {
+                  updateFocusedCell(newRow, stayColName);
+              }
+              // 新行尚未渲染：选中态会在 pendingScrollToBottomRef 触发滚动后的 onScroll 中
+              // 由 updateCellSelection(currentSelectionRef.current) 重新应用。
+              updateCellSelection(addSelection);
+              return;
+          }
+          nextRowIndex = r;
+      } else {
+          const step = direction === 'left' ? -1 : 1;
+          let c = colIndex + step;
+          while (c >= 0 && c < colCount && !isSelectableCell(rowIndex, c)) c += step;
+          if (c < 0 || c >= colCount) return;
+          nextColIndex = c;
+      }
+
+      const targetRow = rows[nextRowIndex];
+      const nextRowKey = rowKeyStr(targetRow?.[GONAVI_ROW_KEY]);
+      const nextColName = columns[nextColIndex];
+      if (!nextRowKey || !nextColName) return;
+
+      // 收缩为单个单元格并移动光标。
+      const nextSelection = new Set([makeCellKey(nextRowKey, nextColName)]);
+      selectionStartRef.current = {
+          rowKey: nextRowKey,
+          colName: nextColName,
+          rowIndex: nextRowIndex,
+          colIndex: nextColIndex,
+      };
+      currentSelectionRef.current = nextSelection;
+      setSelectedCells(nextSelection);
+      markCellSelectionDeleteEligible(canModifyData);
+
+      if (dataPanelOpenRef.current) {
+          updateFocusedCell(targetRow, nextColName);
+      }
+
+      updateCellSelection(nextSelection);
+
+      // 增量移动：直接 scrollIntoView 即可；若虚拟滚动尚未渲染目标行，下一帧重试一次。
+      const focusTargetCell = (): boolean => {
+          const root = containerRef.current;
+          if (!root) return false;
+          const cell = Array.from(root.querySelectorAll('.ant-table-cell[data-row-key][data-col-name]')).find((node) => {
+              const el = node as HTMLElement;
+              return el.getAttribute('data-row-key') === nextRowKey && el.getAttribute('data-col-name') === nextColName;
+          }) as HTMLElement | undefined;
+          if (!cell) return false;
+          cell.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          return true;
+      };
+      if (!focusTargetCell()) {
+          requestAnimationFrame(() => { focusTargetCell(); });
+      }
+  }, [
+      GONAVI_ROW_KEY,
+      canModifyData,
+      columnIndexMap,
+      containerRef,
+      currentSelectionRef,
+      dataPanelOpenRef,
+      displayColumnNames,
+      displayDataRef,
+      effectiveEditLocator,
+      isWritableResultColumn,
+      makeCellKey,
+      handleAddRow,
+      markCellSelectionDeleteEligible,
+      rowKeyStr,
+      selectedCells,
+      selectionStartRef,
+      setSelectedCells,
+      splitCellKey,
+      updateCellSelection,
+      updateFocusedCell,
+  ]);
+
   const {
     handleV2ColumnHeaderContextMenuAction,
     buildConnConfig,
@@ -3948,6 +4086,7 @@ const DataGrid: React.FC<DataGridProps> = ({
     quickWhereCondition,
     quoteIdentPart,
     resetCellSelection,
+    navigateCellSelection,
     resolveContextMenuFieldName,
     resolveDataSourceType,
     resultExportAllSql,
