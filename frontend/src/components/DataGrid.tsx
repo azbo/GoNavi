@@ -2086,6 +2086,7 @@ const DataGrid: React.FC<DataGridProps> = ({
     deletedRowKeys,
     displayColumnNames,
     displayDataRef,
+    pendingScrollToBottomRef,
     effectiveEditLocator,
     isCellValueEqualForDiff,
     isDraggingRef,

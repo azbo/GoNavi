@@ -138,6 +138,7 @@ describe('dataGridClipboardPaste helpers', () => {
           isAdded: false,
         },
       ],
+      newRows: [],
       updatedCellCount: 6,
     });
   });
@@ -181,6 +182,7 @@ describe('dataGridClipboardPaste helpers', () => {
           isAdded: false,
         },
       ],
+      newRows: [],
       updatedCellCount: 4,
     });
   });
@@ -208,6 +210,7 @@ describe('dataGridClipboardPaste helpers', () => {
         modifiedColumnNames: ['note'],
         isAdded: false,
       }],
+      newRows: [],
       updatedCellCount: 1,
     });
   });
@@ -262,7 +265,66 @@ describe('dataGridClipboardPaste helpers', () => {
         modifiedColumnNames: [],
         isAdded: true,
       }],
+      newRows: [],
       updatedCellCount: 1,
     });
+  });
+
+  it('appends new rows when the paste matrix extends beyond existing rows', () => {
+    const result = buildDataGridClipboardPasteRows({
+      matrix: [
+        ['a1', 'b1'],
+        ['a2', 'b2'],
+        ['a3', 'b3'],
+      ],
+      rows: [{ rowKey: 'row-1', colA: 'old', colB: 'old' }],
+      columnNames: ['colA', 'colB'],
+      startRowIndex: 0,
+      startColumnIndex: 0,
+      rowKeyField: 'rowKey',
+      addedRowKeys: new Set(),
+      modifiedRows: {},
+      deletedRowKeys: new Set(),
+      isWritableColumn: () => true,
+      isValueEqual,
+      createRowKey: (index) => `new-${index}`,
+    });
+
+    // 第一行落入既有行（生成 diff）；后两行超出范围 → 追加等量新行。
+    expect(result.rows).toEqual([
+      {
+        rowKey: 'row-1',
+        values: { colA: 'a1', colB: 'b1' },
+        modifiedValues: { colA: 'a1', colB: 'b1' },
+        modifiedColumnNames: ['colA', 'colB'],
+        isAdded: false,
+      },
+    ]);
+    expect(result.newRows).toEqual([
+      { rowKey: 'new-0', colA: 'a2', colB: 'b2' },
+      { rowKey: 'new-1', colA: 'a3', colB: 'b3' },
+    ]);
+    expect(result.updatedCellCount).toBe(6);
+  });
+
+  it('skips out-of-bounds paste rows when no createRowKey is provided', () => {
+    const result = buildDataGridClipboardPasteRows({
+      matrix: [['a1', 'b1'], ['a2', 'b2']],
+      rows: [{ rowKey: 'row-1', colA: 'old', colB: 'old' }],
+      columnNames: ['colA', 'colB'],
+      startRowIndex: 0,
+      startColumnIndex: 0,
+      rowKeyField: 'rowKey',
+      addedRowKeys: new Set(),
+      modifiedRows: {},
+      deletedRowKeys: new Set(),
+      isWritableColumn: () => true,
+      isValueEqual,
+    });
+
+    // 未提供 createRowKey：保持向后兼容，越界行被丢弃，不新增。
+    expect(result.rows).toHaveLength(1);
+    expect(result.newRows).toEqual([]);
+    expect(result.updatedCellCount).toBe(2);
   });
 });

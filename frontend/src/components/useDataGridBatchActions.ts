@@ -16,6 +16,7 @@ type DataGridBatchActionsContext = Record<string, any> & {
   copiedCellPatch: { sourceRowKey: string; values: Record<string, any> } | null;
   canUseCellSelectionAsFillTemplateTargets: boolean;
   displayDataRef: React.MutableRefObject<any[]>;
+  pendingScrollToBottomRef: React.MutableRefObject<boolean>;
   currentSelectionRef: React.MutableRefObject<Set<string>>;
   rowIndexMapRef: React.MutableRefObject<Map<string, number>>;
   selectedRowKeysRef: React.MutableRefObject<React.Key[]>;
@@ -83,6 +84,7 @@ export const useDataGridBatchActions = (ctx: DataGridBatchActionsContext) => {
     deletedRowKeys,
     displayColumnNames,
     displayDataRef,
+    pendingScrollToBottomRef,
     effectiveEditLocator,
     isActive,
     isCellValueEqualForDiff,
@@ -571,6 +573,7 @@ const handleBatchFillCells = useCallback(() => {
         deletedRowKeys,
         isWritableColumn: (columnName) => isWritableResultColumn(columnName, effectiveEditLocator),
         isValueEqual: isCellValueEqualForDiff,
+        createRowKey: (index) => `new-${Date.now()}-${index}`,
       });
 
       e.preventDefault();
@@ -580,12 +583,19 @@ const handleBatchFillCells = useCallback(() => {
       }
 
       const pasteRowsByKey = new Map(result.rows.map((row) => [row.rowKey, row]));
-      setAddedRows((prev) => prev.map((row) => {
-        const key = row?.[GONAVI_ROW_KEY];
-        if (key === undefined || key === null) return row;
-        const pasteRow = pasteRowsByKey.get(rowKeyStr(key));
-        return pasteRow?.isAdded ? { ...row, ...pasteRow.values } : row;
-      }));
+      setAddedRows((prev) => {
+        const updated = prev.map((row) => {
+          const key = row?.[GONAVI_ROW_KEY];
+          if (key === undefined || key === null) return row;
+          const pasteRow = pasteRowsByKey.get(rowKeyStr(key));
+          return pasteRow?.isAdded ? { ...row, ...pasteRow.values } : row;
+        });
+        // 超出已有行的粘贴内容 → 追加等量新行
+        return result.newRows.length > 0 ? [...updated, ...result.newRows] : updated;
+      });
+      if (result.newRows.length > 0) {
+        pendingScrollToBottomRef.current = true;
+      }
       setModifiedRows((prev) => {
         const next = { ...prev };
         result.rows.forEach((row) => {
@@ -606,7 +616,7 @@ const handleBatchFillCells = useCallback(() => {
       });
 
       void message.success(translateDataGrid('data_grid.message.pasted_columns_to_rows', {
-        rows: result.rows.length,
+        rows: result.rows.length + result.newRows.length,
         cells: result.updatedCellCount,
       }));
     };

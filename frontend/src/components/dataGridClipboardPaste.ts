@@ -166,6 +166,7 @@ export const buildDataGridClipboardPasteRows = ({
   deletedRowKeys,
   isWritableColumn,
   isValueEqual,
+  createRowKey,
 }: {
   matrix: DataGridClipboardValue[][];
   rows: Array<Record<string, any>>;
@@ -179,9 +180,10 @@ export const buildDataGridClipboardPasteRows = ({
   deletedRowKeys: Set<string>;
   isWritableColumn: (columnName: string) => boolean;
   isValueEqual: (left: any, right: any) => boolean;
-}): { rows: DataGridClipboardPasteRow[]; updatedCellCount: number } => {
+  createRowKey?: (index: number) => string;
+}): { rows: DataGridClipboardPasteRow[]; newRows: Array<Record<string, any>>; updatedCellCount: number } => {
   if (!matrix.length || startRowIndex < 0 || startColumnIndex < 0) {
-    return { rows: [], updatedCellCount: 0 };
+    return { rows: [], newRows: [], updatedCellCount: 0 };
   }
 
   const valuesByRowIndex = new Map<number, Array<{ columnIndex: number; value: DataGridClipboardValue }>>();
@@ -202,9 +204,32 @@ export const buildDataGridClipboardPasteRows = ({
   }
 
   const pasteRows: DataGridClipboardPasteRow[] = [];
+  const newRows: Array<Record<string, any>> = [];
   let updatedCellCount = 0;
+  let newRowCount = 0;
 
   valuesByRowIndex.forEach((targetValues, targetRowIndex) => {
+    // 粘贴目标超出已有行范围：按需新增等量行（仅在调用方提供 createRowKey 时）。
+    if (targetRowIndex >= rows.length) {
+      if (!createRowKey) return;
+      const newRow: Record<string, any> = {};
+      columnNames.forEach((colName) => { newRow[colName] = ''; });
+      let touched = false;
+      targetValues.forEach(({ columnIndex, value }) => {
+        const columnName = columnNames[columnIndex];
+        if (!columnName || !isWritableColumn(columnName)) return;
+        if (isValueEqual(newRow[columnName], value)) return;
+        newRow[columnName] = value;
+        updatedCellCount += 1;
+        touched = true;
+      });
+      if (!touched) return;
+      newRow[rowKeyField] = createRowKey(newRowCount);
+      newRowCount += 1;
+      newRows.push(newRow);
+      return;
+    }
+
     const baseRow = rows[targetRowIndex];
     const rowKeyValue = baseRow?.[rowKeyField];
     if (rowKeyValue === undefined || rowKeyValue === null) return;
@@ -247,5 +272,5 @@ export const buildDataGridClipboardPasteRows = ({
     });
   });
 
-  return { rows: pasteRows, updatedCellCount };
+  return { rows: pasteRows, newRows, updatedCellCount };
 };
